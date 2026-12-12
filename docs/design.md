@@ -206,7 +206,9 @@ send.
 - **`RefreshView`** - `POST`. Reads the refresh token from the cookie, or the
   body for a native client. Checks the person is still allowed in, blacklists
   the old refresh token (rotation), and sets both cookies again - or returns
-  the pair in the body to a client that sent its token in the body.
+  the pair in the body to a client that sent its token in the body. Only the
+  request that blacklists the token gets a pair: a second presenting it at the
+  same moment learns from the database that it came second, and is refused.
 - **`SignOutView`** - `POST`. Blacklists the refresh token and clears both
   cookies. A token that is unreadable or already blacklisted is not an error:
   the caller asked to be signed out, and they are.
