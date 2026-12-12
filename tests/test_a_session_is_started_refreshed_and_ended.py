@@ -4,10 +4,12 @@ and ended - in a browser by cookies, in a native app by the body.
 
 If these fail, signing in sets no cookie or one that outlives nothing; a
 patient and a member of staff are signed in for the same length of time; a
-role changed today is not in the token until the person signs in again; a
+role changed today is not in the token until the person signs in again, or
+one taken away today is still in it for as long as the session lasts; a
 project can overwrite who a token is for; a refresh token stolen and used
-once can be used again; a browser is handed a token in a body it should never
-see; or signing out leaves a refresh token that still renews somewhere else.
+once can be used again, or used alongside its owner's to make two sessions;
+a browser is handed a token in a body it should never see; or signing out
+leaves a refresh token that still renews somewhere else.
 """
 
 from datetime import timedelta
@@ -22,6 +24,7 @@ from rest_framework_simplejwt.settings import api_settings as simplejwt
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
 from rest_framework_simplejwt.tokens import AccessToken, BlacklistMixin, RefreshToken
 
+from httponly_jwt import views
 from httponly_jwt.sessions import issue_tokens
 
 pytestmark = pytest.mark.django_db
@@ -36,6 +39,11 @@ def lifetime_by_kind(person: User) -> timedelta | None:
 
 def claims_of(person: User) -> dict[str, Any]:
     return {'role': 'nurse' if person.is_staff else 'patient'}
+
+
+def claims_while_staff(person: User) -> dict[str, Any]:
+    """A claim given only while it holds - taken off, not blanked, when it ends."""
+    return {'role': 'nurse'} if person.is_staff else {}
 
 
 def claims_overwriting_who(person: User) -> dict[str, Any]:
@@ -120,6 +128,36 @@ def test_a_renewal_reads_the_claims_again(person: User) -> None:
     assert AccessToken(answer.cookies['access_token'].value)['role'] == 'nurse'
 
 
+def test_a_renewal_leaves_out_a_claim_taken_away(person: User) -> None:
+    """
+    The renewed token is made from the refresh token, which still carries the
+    role it was given at sign-in: the role is gone from it all the same.
+    """
+    person.is_staff = True
+    person.save()
+
+    with override_settings(HTTPONLY_JWT={'CLAIMS': f'{__name__}.claims_while_staff'}):
+        refresh = issue_tokens(person).refresh
+        person.is_staff = False
+        person.save()
+
+        answer = browser(refresh_token=refresh).get('/claims/')
+
+    assert RefreshToken(refresh)['role'] == 'nurse'
+    assert 'role' not in answer.json()
+    assert 'role' not in AccessToken(answer.cookies['access_token'].value)
+
+
+def test_a_renewal_leaves_out_every_claim_once_the_project_gives_none(person: User) -> None:
+    with override_settings(HTTPONLY_JWT={'CLAIMS': f'{__name__}.claims_of'}):
+        refresh = issue_tokens(person).refresh
+
+    answer = browser(refresh_token=refresh).get('/claims/')
+
+    assert 'role' not in answer.json()
+    assert str(answer.json()['user_id']) == str(person.pk)
+
+
 @override_settings(HTTPONLY_JWT={'CLAIMS': f'{__name__}.claims_overwriting_who'})
 def test_a_claim_may_not_overwrite_who_the_token_is_for(person: User) -> None:
     with pytest.raises(ImproperlyConfigured, match='user_id'):
@@ -151,6 +189,55 @@ def test_a_refresh_token_used_once_cannot_be_used_again(person: User) -> None:
     assert again.status_code == 401
     assert again.json()['code'] == 'session_ended'
     assert cleared(again)
+
+
+@pytest.mark.parametrize('how', ['browser', 'native'])
+def test_a_refresh_token_presented_twice_at_once_makes_one_pair(
+    how: str, person: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The second request reads the token before the first has blacklisted it -
+    the moment two requests share. It is refused, and leaves the refresh
+    cookie to the one the first request set.
+    """
+    raw = str(RefreshToken.for_user(person))
+    real = views.blacklist
+    second: list[Any] = []
+
+    def refresh() -> Any:
+        if how == 'browser':
+            return browser(refresh_token=raw).post('/auth/refresh/')
+
+        return APIClient().post('/auth/refresh/', {'refresh': raw}, format='json')
+
+    def the_other_request_arrives_first(token: RefreshToken) -> bool:
+        if not second:
+            second.append(None)
+            second[0] = refresh()
+
+        return real(token)
+
+    monkeypatch.setattr(views, 'blacklist', the_other_request_arrives_first)
+
+    first = refresh()
+
+    assert second[0].status_code in (200, 204)
+    assert first.status_code == 401
+    assert first.json()['code'] == 'session_ended'
+    # The refresh cookie is the first request's new one: not cleared, not replaced.
+    assert 'refresh_token' not in first.cookies
+
+
+def test_a_blacklist_that_answers_only_its_entry_is_taken_as_the_first(
+    person: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """simplejwt types ``blacklist()`` as the entry alone: should it answer that, it still works."""
+    real = BlacklistMixin.blacklist
+    monkeypatch.setattr(BlacklistMixin, 'blacklist', lambda token: real(token)[0])
+
+    answer = browser(refresh_token=str(RefreshToken.for_user(person))).post('/auth/refresh/')
+
+    assert answer.status_code == 204
 
 
 def test_a_native_refresh_answers_the_pair_in_the_body_and_sets_no_cookie(person: User) -> None:

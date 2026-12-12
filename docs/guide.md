@@ -129,7 +129,8 @@ and sets it on the answer. The view never learns it happened.
   `USER_CAN_SIGN_IN` (section 7). Switching an account off ends its sessions
   at the next renewal, not when its refresh token expires.
 * **It reads the claims again**, so a role changed today is in the next
-  access token.
+  access token - and one taken away today is not, though the refresh token
+  it is made from still carries it.
 * **It never rotates the refresh token.** Two tabs renewing together would
   each blacklist the other's token, and the person would be signed out by
   their own second tab.
@@ -155,7 +156,8 @@ Both views read the refresh token from its cookie first, then from the body as
 **`RefreshView`** (`POST`) rotates: the token presented is blacklisted and a
 new pair issued, with the person's claims and lifetime read again - so it also
 extends the session by a full lifetime. A refresh token can therefore be used
-once.
+once - even by two requests presenting it at the same moment: one gets the new
+pair, the other a `401`, and its cookies are left to the first.
 
 | the token came | answer |
 |---|---|

@@ -19,7 +19,9 @@ a token in a body, a native client gets the pair in the body and no cookie.
 issued, with the person's claims and lifetime read again - so it also extends
 the session by a full lifetime. The middleware never does this, because two
 tabs renewing together would sign each other out; a refresh is called on
-purpose, by one client.
+purpose, by one client. A token is refreshed once: a second request presenting
+it at the same moment is answered 401, so one stolen token used alongside its
+owner's does not become two sessions.
 
 **Signing out blacklists**, so the refresh token is dead everywhere it was
 copied, not only in this browser. It answers 204 whatever it was given - a
@@ -92,7 +94,19 @@ class RefreshView(APIView):
             )
             return clear_session_cookies(answer) if from_cookie else answer
 
-        blacklist(refresh)
+        if not blacklist(refresh):
+            # Another request presented this token first, between the check
+            # above and now: one token is one new pair. Its cookies are left
+            # alone - they may already hold the pair the other request got.
+            logger.info('httponly_jwt.refresh_reused', extra={'user_id': person.pk})
+            return Response(
+                {
+                    'detail': _('Your session has ended. Please sign in again.'),
+                    'code': 'session_ended',
+                },
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
         tokens = mint(person)
         logger.info('httponly_jwt.refreshed', extra={'user_id': person.pk})
         session_refreshed.send(sender=type(self), person=person, request=request)
@@ -176,7 +190,19 @@ def readable(raw: str) -> RefreshToken | None:
         return None
 
 
-def blacklist(refresh: RefreshToken) -> None:
-    """Blacklist ``refresh`` - when the project runs the blacklist at all."""
-    if hasattr(refresh, 'blacklist'):
-        refresh.blacklist()
+def blacklist(refresh: RefreshToken) -> bool:
+    """
+    Blacklist ``refresh`` - when the project runs the blacklist at all.
+
+    Answers whether this call is the one that blacklisted it. Two requests
+    that read the same token before either blacklisted it both get past the
+    check; the database lets only one of them add the entry, and the other
+    learns here that it came second. Without the blacklist there is no
+    telling, and every call answers that it was first.
+    """
+    if not hasattr(refresh, 'blacklist'):
+        return True
+
+    # simplejwt types it as the entry; it answers get_or_create's (entry, created).
+    answer: Any = refresh.blacklist()
+    return bool(answer[1]) if isinstance(answer, tuple) else True

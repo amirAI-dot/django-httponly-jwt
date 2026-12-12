@@ -9,6 +9,26 @@
   person out everywhere, testing a project that uses the library - questions,
   and the project's pages: versions, security and contributing.
 
+### Security
+
+* **A claim the project took away came back at every renewal.** A renewed
+  access token is made from the refresh token, which carries the claims it was
+  given at sign-in; the middleware put the project's claims on top, so a claim
+  `CLAIMS` no longer gave - a role taken away - stayed in every access token
+  until the person refreshed or signed in again, for as long as the session
+  lasted. Now a renewal takes off every claim of the project's before putting
+  on the ones it gives today.
+
+  **Who is affected:** a project whose `CLAIMS` leaves a claim out, rather than
+  changing its value, when it no longer holds - and that trusts the claim on
+  the server.
+* **One refresh token could be refreshed twice at once.** Two requests
+  presenting the same token both read it before either blacklisted it, and
+  both were given a pair: a token stolen and used alongside its owner's became
+  two sessions. Only the request that adds the blacklist entry gets a pair now;
+  the other is answered `401 session_ended`, and leaves the cookies to the
+  first.
+
 ## 0.1.1 - a signed-out token stays signed out
 
 ### Security

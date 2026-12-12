@@ -123,7 +123,17 @@ def lifetime_for(person: Any) -> timedelta:
 
 
 def add_claims(token: Token, person: Any) -> None:
-    """Put the project's claims about ``person`` on ``token``."""
+    """
+    Put the project's claims about ``person`` on ``token`` - and only those.
+
+    A renewed access token is made from the refresh token, and so starts with
+    every claim the refresh token was given at sign-in. Each one the project
+    no longer gives is taken off first: a role taken away today is not in the
+    next access token, though the refresh token still carries it.
+    """
+    for name in set(token.payload) - _kept():
+        del token[name]
+
     path = conf.value('CLAIMS')
 
     if path is None:
@@ -159,6 +169,14 @@ def person_of(refresh: RefreshToken) -> Any:
         return None
 
     return get_user_model().objects.filter(**{simplejwt.USER_ID_FIELD: key}).first()
+
+
+def _kept() -> set[str]:
+    """
+    The claims a token keeps when the project's are put on afresh: simplejwt's
+    own, and the audience and issuer it adds when it signs one.
+    """
+    return _reserved() | {'aud', 'iss', 'nbf'}
 
 
 def _reserved() -> set[str]:
