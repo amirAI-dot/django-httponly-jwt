@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+## 0.1.2 - a role taken away stays taken away
+
 * **The site's second half**: how-to guides - a Next.js frontend rendering on
   the server, moving off tokens in `localStorage`, an audit trail, signing a
   person out everywhere, testing a project that uses the library - questions,
